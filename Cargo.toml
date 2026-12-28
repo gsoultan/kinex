@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["."]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/gsoultan/kinex"
+
+[package]
+name = "kinex"
+description = "A linear-time regular-expression engine with Go RE2 semantics: byte input, a Pike VM and a lazy DFA, metered by fuel, allocation-free after warm-up."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["regex", "re2", "waf", "dfa", "linear-time"]
+categories = ["text-processing"]
+exclude = ["tests/data/*", "tools/*"]
+
+[dependencies]
+
+[profile.test]
+opt-level = 2
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+
+[profile.bench]
+codegen-units = 1
+lto = "fat"
