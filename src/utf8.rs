@@ -33,9 +33,8 @@ fn decode_multi(b: &[u8], i: usize, b0: u8) -> (u32, usize) {
                 0xED => (0x80, 0x9F),
                 _ => (0x80, 0xBF),
             };
-            cont(1, lo, hi).and_then(|c1| {
-                cont(2, 0x80, 0xBF).map(|c2| ((u32::from(b0) & 0x0F) << 12 | c1 << 6 | c2, 3))
-            })
+            cont(1, lo, hi)
+                .and_then(|c1| cont(2, 0x80, 0xBF).map(|c2| ((u32::from(b0) & 0x0F) << 12 | c1 << 6 | c2, 3)))
         }
         0xF0..=0xF4 => {
             let (lo, hi) = match b0 {

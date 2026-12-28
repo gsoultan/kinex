@@ -51,18 +51,39 @@ pub(crate) enum Op {
     NoMatch,
     EmptyMatch,
     /// A run of runes; with `fold`, each matches its whole case-fold orbit.
-    Literal { runes: Vec<u32>, fold: bool },
+    Literal {
+        runes: Vec<u32>,
+        fold: bool,
+    },
     /// Sorted, non-overlapping (lo, hi) pairs, flattened.
     Class(Vec<u32>),
     AnyCharNotNl,
     AnyChar,
     Look(Look),
-    Capture { index: u32, name: Option<Box<str>>, sub: Box<Regexp> },
-    Star { greedy: bool, sub: Box<Regexp> },
-    Plus { greedy: bool, sub: Box<Regexp> },
-    Quest { greedy: bool, sub: Box<Regexp> },
+    Capture {
+        index: u32,
+        name: Option<Box<str>>,
+        sub: Box<Regexp>,
+    },
+    Star {
+        greedy: bool,
+        sub: Box<Regexp>,
+    },
+    Plus {
+        greedy: bool,
+        sub: Box<Regexp>,
+    },
+    Quest {
+        greedy: bool,
+        sub: Box<Regexp>,
+    },
     /// `max` is -1 for no upper bound.
-    Repeat { min: i32, max: i32, greedy: bool, sub: Box<Regexp> },
+    Repeat {
+        min: i32,
+        max: i32,
+        greedy: bool,
+        sub: Box<Regexp>,
+    },
     Concat(Vec<Regexp>),
     Alternate(Vec<Regexp>),
 }

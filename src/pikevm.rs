@@ -14,9 +14,7 @@
 
 use crate::fuel::{Fuel, OutOfFuel};
 use crate::prog::{Inst, Prog};
-use crate::syntax::{
-    BEGIN_LINE, BEGIN_TEXT, END_LINE, END_TEXT, Look, NO_WORD_BOUNDARY, WORD_BOUNDARY,
-};
+use crate::syntax::{BEGIN_LINE, BEGIN_TEXT, END_LINE, END_TEXT, Look, NO_WORD_BOUNDARY, WORD_BOUNDARY};
 use crate::utf8::{decode, decode_last};
 
 /// An unset slot (Go's -1).
@@ -105,6 +103,17 @@ pub(crate) struct PikeCache {
 }
 
 impl PikeCache {
+    /// Heap bytes held, by capacity.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        use core::mem::size_of;
+        let q = |q: &Queue| q.sparse.capacity() * size_of::<u32>() + q.dense.capacity() * size_of::<(u32, u32)>();
+        q(&self.q0)
+            + q(&self.q1)
+            + (self.caps.capacity() + self.scratch.capacity()) * size_of::<usize>()
+            + self.free.capacity() * size_of::<u32>()
+            + self.stack.capacity() * size_of::<Frame>()
+    }
+
     pub(crate) fn new(prog: &Prog) -> PikeCache {
         let n = prog.insts.len();
         let threads = 2 * n + 2;
@@ -118,11 +127,6 @@ impl PikeCache {
             stack: Vec::with_capacity(n),
             scratch: vec![NONE; nslots],
         }
-    }
-
-    fn thread_caps(&mut self, t: u32, ncap: usize) -> &mut [usize] {
-        let s = t as usize * self.nslots;
-        self.caps.get_mut(s..s + ncap).unwrap_or(&mut [])
     }
 }
 
@@ -195,7 +199,19 @@ pub(crate) fn search(
             for (d, s) in scratch.iter_mut().zip(slots.iter()).take(ncap) {
                 *d = *s;
             }
-            add(prog, runq, &mut cache.stack, &mut cache.free, &mut cache.caps, cache.nslots, scratch, ncap, prog.start, pos, flag);
+            add(
+                prog,
+                runq,
+                &mut cache.stack,
+                &mut cache.free,
+                &mut cache.caps,
+                cache.nslots,
+                scratch,
+                ncap,
+                prog.start,
+                pos,
+                flag,
+            );
         }
         fuel.burn(runq.dense.len() as u64 + 1)?;
         flag = (r, r1);
@@ -261,10 +277,10 @@ pub(crate) fn search(
                         next = Some(n);
                     }
                 }
-                Inst::Class { start: s, len, next: n } => {
-                    if r != EOT && crate::syntax::class::contains(prog.class(s, len), r as u32) {
-                        next = Some(n);
-                    }
+                Inst::Class { start: s, len, next: n }
+                    if r != EOT && crate::syntax::class::contains(prog.class(s, len), r as u32) =>
+                {
+                    next = Some(n);
                 }
                 _ => {}
             }

@@ -11,12 +11,12 @@
 //! error code and the same quoted text.
 
 use super::class::{
-    append_class, append_folded_class, append_folded_range, append_negated_class, append_negated_table,
-    append_range, append_table, clean_class, negate_class,
+    append_class, append_folded_class, append_folded_range, append_negated_class, append_negated_table, append_range,
+    append_table, clean_class, negate_class,
 };
 use super::{
-    BEGIN_LINE, BEGIN_TEXT, CLASS_NL, DOT_NL, END_LINE, END_TEXT, FOLD_CASE, Flags, NO_WORD_BOUNDARY,
-    NON_GREEDY, ONE_LINE, Op, PERL_X, Regexp, UNICODE_GROUPS, WORD_BOUNDARY,
+    BEGIN_LINE, BEGIN_TEXT, CLASS_NL, DOT_NL, END_LINE, END_TEXT, FOLD_CASE, Flags, NO_WORD_BOUNDARY, NON_GREEDY,
+    ONE_LINE, Op, PERL_X, Regexp, UNICODE_GROUPS, WORD_BOUNDARY,
 };
 use crate::error::{Error, ErrorKind};
 use crate::unicode::{min_fold_rune, simple_fold, unicode_table};
@@ -32,7 +32,11 @@ enum Item {
     Re(Regexp),
     /// An open group. `cap` is 0 for a non-capturing one; `flags` are the
     /// flags to restore when it closes.
-    LeftParen { cap: u32, name: Option<Box<str>>, flags: Flags },
+    LeftParen {
+        cap: u32,
+        name: Option<Box<str>>,
+        flags: Flags,
+    },
     VerticalBar,
 }
 
@@ -100,14 +104,6 @@ fn unhex(c: u32) -> Option<u32> {
         0x61..=0x66 => Some(c - 0x61 + 10),
         0x41..=0x46 => Some(c - 0x41 + 10),
         _ => None,
-    }
-}
-
-fn is_char_class_re(item: &Item) -> bool {
-    match item {
-        Item::Re(r) => matches!(&r.op, Op::Literal { runes, .. } if runes.len() == 1)
-            || matches!(r.op, Op::Class(_) | Op::AnyChar | Op::AnyCharNotNl),
-        _ => false,
     }
 }
 
@@ -198,7 +194,7 @@ impl<'a> Parser<'a> {
                             t += 1;
                         }
                         Some((min, max, after)) => {
-                            if min < 0 || min > 1000 || max > 1000 || (max >= 0 && min > max) {
+                            if !(0..=1000).contains(&min) || max > 1000 || (max >= 0 && min > max) {
                                 return err(ErrorKind::InvalidRepeatSize, self.slice(before, after));
                             }
                             t = self.repeat(RepKind::Repeat, min, max, before, after, last_repeat)?;
@@ -382,16 +378,10 @@ impl<'a> Parser<'a> {
         };
         self.num_runes += rune_len as i64;
         if let Op::Class(v) = &re.op {
-            let lit = match v.as_slice() {
-                &[a, b] if a == b => Some((a, false)),
-                &[a, b, c, d]
-                    if a == b && c == d && simple_fold(a) == c && simple_fold(c) == a =>
-                {
-                    Some((a, true))
-                }
-                &[a, b] if a.checked_add(1) == Some(b) && simple_fold(a) == b && simple_fold(b) == a => {
-                    Some((a, true))
-                }
+            let lit = match *v.as_slice() {
+                [a, b] if a == b => Some((a, false)),
+                [a, b, c, d] if a == b && c == d && simple_fold(a) == c && simple_fold(c) == a => Some((a, true)),
+                [a, b] if a.checked_add(1) == Some(b) && simple_fold(a) == b && simple_fold(b) == a => Some((a, true)),
                 _ => None,
             };
             if let Some((r, fold)) = lit {
@@ -756,7 +746,7 @@ impl<'a> Parser<'a> {
         let is_octal = |p: usize| matches!(self.byte(p), Some(b'0'..=b'7'));
         let bad = |pos: usize| err(ErrorKind::InvalidEscape, self.slice(s, pos));
         match c {
-            0x31..=0x37 if !is_octal(pos) => return bad(pos),
+            0x31..=0x37 if !is_octal(pos) => bad(pos),
             0x30..=0x37 => {
                 // Octal: \0, \012 and so on (a digit other than 0 needs a
                 // second one, or it would be a backreference).
@@ -929,11 +919,7 @@ impl<'a> Parser<'a> {
         let mut first = true;
         // ] and - are literals as the first character of a class.
         while self.byte(pos) != Some(b']') || first {
-            if self.byte(pos) == Some(b'-')
-                && self.flags & PERL_X == 0
-                && !first
-                && self.byte(pos + 1) != Some(b']')
-            {
+            if self.byte(pos) == Some(b'-') && self.flags & PERL_X == 0 && !first && self.byte(pos + 1) != Some(b']') {
                 let size = self.rest(pos + 1).chars().next().map_or(0, char::len_utf8);
                 return err(ErrorKind::InvalidCharRange, self.slice(pos, pos + 1 + size));
             }

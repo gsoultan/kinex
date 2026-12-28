@@ -17,25 +17,40 @@ pub(crate) enum Inst {
     Fail,
     Match,
     /// A rune in a class: `len` (lo, hi) pairs at `start` in `Prog::ranges`.
-    Class { start: u32, len: u32, next: u32 },
+    Class {
+        start: u32,
+        len: u32,
+        next: u32,
+    },
     /// One rune.
-    Rune1 { r: u32, next: u32 },
+    Rune1 {
+        r: u32,
+        next: u32,
+    },
     /// Any rune.
-    Any { next: u32 },
+    Any {
+        next: u32,
+    },
     /// Any rune but `\n`.
-    AnyNotNl { next: u32 },
+    AnyNotNl {
+        next: u32,
+    },
     /// Try `x`, then `y`.
-    Split { x: u32, y: u32 },
-    Look { look: Look, next: u32 },
-    Save { slot: u32, next: u32 },
-    Nop { next: u32 },
-}
-
-impl Inst {
-    /// Whether this instruction consumes a rune.
-    pub fn is_consuming(&self) -> bool {
-        matches!(self, Inst::Class { .. } | Inst::Rune1 { .. } | Inst::Any { .. } | Inst::AnyNotNl { .. })
-    }
+    Split {
+        x: u32,
+        y: u32,
+    },
+    Look {
+        look: Look,
+        next: u32,
+    },
+    Save {
+        slot: u32,
+        next: u32,
+    },
+    Nop {
+        next: u32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -213,7 +228,8 @@ impl Compiler {
     }
 
     fn quest(&mut self, f1: Frag, greedy: bool) -> Result<Frag, Error> {
-        let (inst, hole) = if greedy { (Inst::Split { x: f1.start, y: 0 }, 1) } else { (Inst::Split { x: 0, y: f1.start }, 0) };
+        let (inst, hole) =
+            if greedy { (Inst::Split { x: f1.start, y: 0 }, 1) } else { (Inst::Split { x: 0, y: f1.start }, 0) };
         let pc = self.push(inst)?;
         let mut holes = vec![pc << 1 | hole];
         holes.extend(f1.holes);
@@ -223,7 +239,8 @@ impl Compiler {
     /// Go's `loop`: the fragment repeated one or more times, returning the
     /// split that loops back (its other arm is the way out).
     fn looped(&mut self, f1: &Frag, greedy: bool) -> Result<Frag, Error> {
-        let (inst, hole) = if greedy { (Inst::Split { x: f1.start, y: 0 }, 1) } else { (Inst::Split { x: 0, y: f1.start }, 0) };
+        let (inst, hole) =
+            if greedy { (Inst::Split { x: f1.start, y: 0 }, 1) } else { (Inst::Split { x: 0, y: f1.start }, 0) };
         let pc = self.push(inst)?;
         self.patch(&f1.holes, pc);
         Ok(Frag { start: pc, holes: vec![pc << 1 | hole], nullable: f1.nullable })

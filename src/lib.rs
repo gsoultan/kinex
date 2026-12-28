@@ -27,7 +27,7 @@
 //!
 //! let re = Regex::new(r"(?i)\bunion\s+select\b").unwrap();
 //! let m = re.find(b"id=1 UNION  SELECT password").unwrap();
-//! assert_eq!(m.range(), 5..19);
+//! assert_eq!(m.range(), 5..18);
 //! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -60,6 +60,4 @@ pub mod unicode;
 
 pub use error::{Error, ErrorKind};
 pub use fuel::{Fuel, OutOfFuel};
-pub use regex::{
-    Cache, Captures, DEFAULT_DFA_CACHE_LIMIT, DEFAULT_SIZE_LIMIT, FindIter, Match, Regex, RegexBuilder,
-};
+pub use regex::{Cache, Captures, DEFAULT_DFA_CACHE_LIMIT, DEFAULT_SIZE_LIMIT, FindIter, Match, Regex, RegexBuilder};

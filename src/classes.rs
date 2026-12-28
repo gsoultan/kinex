@@ -67,11 +67,9 @@ impl ClassMap {
                     _ => continue,
                 };
                 if seen.insert(set.clone(), ()).is_none() {
-                    for p in set.chunks_exact(2) {
-                        if let [lo, hi] = *p {
-                            bounds.push(lo);
-                            bounds.push(hi + 1);
-                        }
+                    for &[lo, hi] in set.as_chunks::<2>().0 {
+                        bounds.push(lo);
+                        bounds.push(hi + 1);
                     }
                     matchers.push(set);
                 }
@@ -93,8 +91,7 @@ impl ClassMap {
         let words = matchers.len().div_ceil(64).max(1);
         let mut sig = vec![0u64; nint * words];
         for (m, set) in matchers.iter().enumerate() {
-            for p in set.chunks_exact(2) {
-                let [lo, hi] = *p else { continue };
+            for &[lo, hi] in set.as_chunks::<2>().0 {
                 let a = bounds.partition_point(|&b| b < lo);
                 let z = bounds.partition_point(|&b| b <= hi);
                 for k in a..z.min(nint) {

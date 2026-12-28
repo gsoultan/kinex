@@ -39,29 +39,26 @@ fn hit3(c: &[u8; CHUNK], a: u8, b2: u8, b3: u8) -> bool {
 pub(crate) fn find_bytes(h: &[u8], from: usize, a: u8, b: Option<u8>, c: Option<u8>) -> Option<usize> {
     let tail = h.get(from..)?;
     let is = |x: u8| x == a || Some(x) == b || Some(x) == c;
-    let mut chunks = tail.chunks_exact(CHUNK);
+    let (chunks, rest) = tail.as_chunks::<CHUNK>();
     let mut base = from;
-    for chunk in &mut chunks {
-        let Ok(arr) = <&[u8; CHUNK]>::try_from(chunk) else { break };
+    for arr in chunks {
         let hit = match (b, c) {
             (None, _) => hit1(arr, a),
             (Some(b), None) => hit2(arr, a, b),
             (Some(b), Some(c)) => hit3(arr, a, b, c),
         };
         if hit {
-            return chunk.iter().position(|&x| is(x)).map(|k| base + k);
+            return arr.iter().position(|&x| is(x)).map(|k| base + k);
         }
         base += CHUNK;
     }
-    chunks.remainder().iter().position(|&x| is(x)).map(|k| base + k)
+    rest.iter().position(|&x| is(x)).map(|k| base + k)
 }
 
 /// The first occurrence of `needle` (at least two bytes) at or after `from`.
 pub(crate) fn find_literal(h: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    let (&first, rest) = needle.split_first()?;
     // Scan for the rarest byte of the needle, then verify.
     let (off, rare) = needle.iter().enumerate().min_by_key(|&(_, &b)| rank(b)).map(|(i, &b)| (i, b))?;
-    let _ = (first, rest);
     let mut pos = from + off;
     loop {
         let k = find_bytes(h, pos, rare, None, None)?;
@@ -105,7 +102,8 @@ impl Prefilter {
             return Some(Prefilter::Literal(lit.into_boxed_slice()));
         }
         let set = first_bytes(prog)?;
-        let bytes: Vec<u8> = (0..=255u8).filter(|&b| set[b as usize / 64] >> (b % 64) & 1 == 1).collect();
+        let bytes: Vec<u8> =
+            (0..=255u8).filter(|&b| set.get(b as usize / 64).is_some_and(|w| w >> (b % 64) & 1 == 1)).collect();
         match *bytes.as_slice() {
             [a] => Some(Prefilter::Bytes(a, None, None)),
             [a, b] => Some(Prefilter::Bytes(a, Some(b), None)),
@@ -167,13 +165,11 @@ fn first_bytes(prog: &Prog) -> Option<[u64; 4]> {
             Inst::Any { .. } | Inst::AnyNotNl { .. } => return None,
             Inst::Rune1 { r, .. } => lead_bytes(r, r, &mut add),
             Inst::Class { start, len, .. } => {
-                for p in prog.class(start, len).chunks_exact(2) {
-                    if let [lo, hi] = *p {
-                        if (lo..=hi).contains(&RUNE_ERROR) {
-                            return None;
-                        }
-                        lead_bytes(lo, hi, &mut add);
+                for &[lo, hi] in prog.class(start, len).as_chunks::<2>().0 {
+                    if (lo..=hi).contains(&RUNE_ERROR) {
+                        return None;
                     }
+                    lead_bytes(lo, hi, &mut add);
                 }
             }
         }

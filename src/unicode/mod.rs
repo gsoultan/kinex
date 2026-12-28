@@ -8,8 +8,8 @@
 #[allow(clippy::all)]
 pub mod tables;
 
-pub use tables::UNICODE_VERSION;
 use tables::Table;
+pub use tables::UNICODE_VERSION;
 
 /// The largest Unicode code point.
 pub const MAX_RUNE: u32 = 0x10FFFF;

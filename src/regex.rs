@@ -101,6 +101,18 @@ pub struct Cache {
     slots: Vec<usize>,
 }
 
+impl Cache {
+    /// The heap memory this cache holds, in bytes. It never exceeds what the
+    /// regex's program needs plus twice its DFA cache limit (forward and
+    /// reverse), whatever the input.
+    pub fn heap_bytes(&self) -> usize {
+        self.pike.as_ref().map_or(0, PikeCache::heap_bytes)
+            + self.fwd.as_ref().map_or(0, DfaCache::heap_bytes)
+            + self.rev.as_ref().map_or(0, DfaCache::heap_bytes)
+            + self.slots.capacity() * core::mem::size_of::<usize>()
+    }
+}
+
 impl fmt::Debug for Cache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cache").field("regex", &self.id).finish_non_exhaustive()
@@ -349,7 +361,14 @@ impl Regex {
         Ok(true)
     }
 
-    fn search(&self, cache: &mut Cache, hay: &[u8], start: usize, want: Want, fuel: &mut Fuel) -> Result<Option<Match>, OutOfFuel> {
+    fn search(
+        &self,
+        cache: &mut Cache,
+        hay: &[u8],
+        start: usize,
+        want: Want,
+        fuel: &mut Fuel,
+    ) -> Result<Option<Match>, OutOfFuel> {
         let inner = &*self.inner;
         if start > hay.len() {
             return Ok(None);
@@ -386,7 +405,8 @@ impl Regex {
         let fcache = cache.fwd.get_or_insert_with(|| DfaCache::new(&inner.fwd, limit));
         let anchored = inner.fwd.anchored_start();
         let earliest = want == Want::Any;
-        let end = fwd.find_fwd(&inner.fwd, &inner.classes, fcache, hay, start, anchored, earliest, inner.pre.as_ref(), fuel)?;
+        let end =
+            fwd.find_fwd(&inner.fwd, &inner.classes, fcache, hay, start, anchored, earliest, inner.pre.as_ref(), fuel)?;
         let Some(end) = end else { return Ok(None) };
         if want == Want::Any {
             return Ok(Some(Match { start: end, end }));
@@ -435,7 +455,12 @@ impl Regex {
         }))
     }
 
-    fn replace_impl(&self, hay: &[u8], mut repl: impl FnMut(&Regex, &mut Vec<u8>, &[u8], &[usize]), groups: bool) -> Vec<u8> {
+    fn replace_impl(
+        &self,
+        hay: &[u8],
+        mut repl: impl FnMut(&Regex, &mut Vec<u8>, &[u8], &[usize]),
+        groups: bool,
+    ) -> Vec<u8> {
         self.with_cache(|cache| {
             let mut out = Vec::with_capacity(hay.len());
             let mut last_end = 0usize;
@@ -562,7 +587,7 @@ fn extract(s: &[u8]) -> Option<(&[u8], Option<usize>, &[u8])> {
 
 fn in_table(name: &str, r: u32) -> bool {
     let t = crate::unicode::tables::CATEGORIES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap_or(&[]);
-    t.iter().any(|&(lo, hi, stride)| r >= lo && r <= hi && (r - lo) % stride == 0)
+    t.iter().any(|&(lo, hi, stride)| r >= lo && r <= hi && (r - lo).is_multiple_of(stride))
 }
 
 fn is_letter(r: u32) -> bool {

@@ -4,6 +4,8 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code)]
 
+pub mod oracle;
+
 /// Go's `strconv.Unquote` for a double-quoted literal, to bytes (a Go
 /// string may hold any bytes).
 pub fn go_unquote(s: &str) -> Option<Vec<u8>> {

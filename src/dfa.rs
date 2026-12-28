@@ -24,9 +24,7 @@ use crate::classes::ClassMap;
 use crate::fuel::{Fuel, OutOfFuel};
 use crate::pikevm::is_word;
 use crate::prog::{Inst, Prog};
-use crate::syntax::{
-    BEGIN_LINE, BEGIN_TEXT, END_LINE, END_TEXT, Look, NO_WORD_BOUNDARY, WORD_BOUNDARY,
-};
+use crate::syntax::{BEGIN_LINE, BEGIN_TEXT, END_LINE, END_TEXT, Look, NO_WORD_BOUNDARY, WORD_BOUNDARY};
 use crate::utf8::{decode, decode_last};
 
 const TAG_MATCH: u32 = 1 << 31;
@@ -104,6 +102,21 @@ pub(crate) struct DfaCache {
 }
 
 impl DfaCache {
+    /// Heap bytes held, by capacity.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        use core::mem::size_of;
+        let words = self.trans.capacity()
+            + self.keys.capacity()
+            + self.table.capacity()
+            + self.sparse.capacity()
+            + self.dense.capacity()
+            + self.stack.capacity()
+            + self.q.capacity()
+            + self.next.capacity()
+            + self.keybuf.capacity();
+        words * size_of::<u32>() + self.states.capacity() * size_of::<StateInfo>()
+    }
+
     pub(crate) fn new(prog: &Prog, limit: usize) -> DfaCache {
         let n = prog.insts.len();
         DfaCache {
@@ -133,9 +146,7 @@ impl DfaCache {
         self.trans.clear();
         self.states.clear();
         self.keys.clear();
-        for t in &mut self.table {
-            *t = 0;
-        }
+        self.table.fill(0);
         self.starts = [UNKNOWN; 16];
     }
 
@@ -203,7 +214,9 @@ impl Dfa {
                         reaches.get(x as usize).copied().unwrap_or(false)
                             || reaches.get(y as usize).copied().unwrap_or(false)
                     }
-                    Inst::Nop { next } | Inst::Save { next, .. } => reaches.get(next as usize).copied().unwrap_or(false),
+                    Inst::Nop { next } | Inst::Save { next, .. } => {
+                        reaches.get(next as usize).copied().unwrap_or(false)
+                    }
                     _ => false,
                 };
                 if r {
@@ -380,7 +393,15 @@ impl Dfa {
     /// Computes the transition from state `s` (an untagged id) on class `c`
     /// (`eoi` for end of text), stores it, and returns it.
     #[allow(clippy::too_many_arguments)]
-    fn compute(&self, prog: &Prog, classes: &ClassMap, cache: &mut DfaCache, s: u32, c: usize, fuel: &mut Fuel) -> Result<u32, Stop> {
+    fn compute(
+        &self,
+        prog: &Prog,
+        classes: &ClassMap,
+        cache: &mut DfaCache,
+        s: u32,
+        c: usize,
+        fuel: &mut Fuel,
+    ) -> Result<u32, Stop> {
         let idx = s as usize / self.stride;
         let Some(&st) = cache.states.get(idx) else { return Ok(DEAD) };
         let ks = st.key_start as usize;
