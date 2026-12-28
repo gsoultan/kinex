@@ -8,7 +8,7 @@ use crate::classes::ClassMap;
 use crate::dfa::{Dfa, DfaCache, Stop};
 use crate::error::{Error, ErrorKind};
 use crate::fuel::{Fuel, OutOfFuel};
-use crate::literal::{Needle, Prefilter, required_literal, whole_literal};
+use crate::literal::{Needle, Prefilter, anchored_prefix, required_literal, whole_literal};
 use crate::pikevm::{self, NONE, PikeCache, Search};
 use crate::prog::{Direction, Prog, compile};
 use crate::syntax::{self, PERL};
@@ -60,6 +60,8 @@ struct Inner {
     lit: Option<Needle>,
     /// A literal every match contains, when one is worth checking first.
     req: Option<Needle>,
+    /// What the text must begin with, for a pattern anchored at its start.
+    head: Option<Box<[u8]>>,
     names: Vec<Option<Box<str>>>,
     longest: bool,
     dfa_limit: usize,
@@ -181,6 +183,7 @@ impl RegexBuilder {
         }
         let pre = Prefilter::new(&fwd);
         let lit = whole_literal(&fwd);
+        let head = anchored_prefix(&fwd);
         let req = if lit.is_some() { None } else { required_literal(&ast, &fwd) };
         if names.len() > u32::MAX as usize / 2 {
             return Err(Error::new(ErrorKind::ProgramTooLarge, ""));
@@ -197,6 +200,7 @@ impl RegexBuilder {
                 pre,
                 lit,
                 req,
+                head,
                 names,
                 longest: self.longest,
                 dfa_limit: self.dfa_limit,
@@ -383,6 +387,12 @@ impl Regex {
         }
         let anchored = inner.fwd.anchored_start();
         if anchored && start != 0 {
+            return Ok(None);
+        }
+        if let Some(h) = &inner.head
+            && !hay.starts_with(h)
+        {
+            fuel.burn(1)?;
             return Ok(None);
         }
         if let Some(n) = &inner.lit {

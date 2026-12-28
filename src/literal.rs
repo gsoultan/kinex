@@ -6,7 +6,7 @@
 //! chunks that the compiler turns into vector compares.
 
 use crate::prog::{Inst, Prog};
-use crate::syntax::{Op, Regexp};
+use crate::syntax::{BEGIN_TEXT, Op, Regexp};
 use crate::unicode::RUNE_ERROR;
 use crate::utf8::encode;
 
@@ -215,7 +215,28 @@ pub(crate) fn whole_literal(prog: &Prog) -> Option<Needle> {
 /// The second value says whether the literal is the whole match: what
 /// follows it leads to `Match` with nothing else in between.
 fn literal_prefix(prog: &Prog) -> Option<(Vec<u8>, bool)> {
+    literal_from(prog, prog.start)
+}
+
+/// For a pattern anchored at the start of the text, the literal it begins
+/// with there: a search is then one comparison before anything else runs.
+pub(crate) fn anchored_prefix(prog: &Prog) -> Option<Box<[u8]>> {
     let mut pc = prog.start;
+    for _ in 0..prog.insts.len() {
+        match prog.inst(pc) {
+            Inst::Nop { next } | Inst::Save { next, .. } => pc = next,
+            Inst::Look { look: BEGIN_TEXT, next } => {
+                let (lit, _) = literal_from(prog, next)?;
+                return (!lit.is_empty()).then(|| lit.into_boxed_slice());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn literal_from(prog: &Prog, start: u32) -> Option<(Vec<u8>, bool)> {
+    let mut pc = start;
     let mut out = Vec::new();
     let mut buf = [0u8; 4];
     loop {

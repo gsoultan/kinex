@@ -61,3 +61,8 @@ pub mod unicode;
 pub use error::{Error, ErrorKind};
 pub use fuel::{Fuel, OutOfFuel};
 pub use regex::{Cache, Captures, DEFAULT_DFA_CACHE_LIMIT, DEFAULT_SIZE_LIMIT, FindIter, Match, Regex, RegexBuilder};
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
