@@ -1,0 +1,12 @@
+[package]
+name = "kinex-bench"
+description = "Times kinex against Go's regexp and the regex crate on gwaf's and the CRS's patterns."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kinex = { path = ".." }
+regex = "1"

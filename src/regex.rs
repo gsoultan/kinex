@@ -8,7 +8,7 @@ use crate::classes::ClassMap;
 use crate::dfa::{Dfa, DfaCache, Stop};
 use crate::error::{Error, ErrorKind};
 use crate::fuel::{Fuel, OutOfFuel};
-use crate::literal::Prefilter;
+use crate::literal::{Needle, Prefilter, required_literal, whole_literal};
 use crate::pikevm::{self, NONE, PikeCache, Search};
 use crate::prog::{Direction, Prog, compile};
 use crate::syntax::{self, PERL};
@@ -56,6 +56,10 @@ struct Inner {
     dfa_fwd: Option<Dfa>,
     dfa_rev: Option<Dfa>,
     pre: Option<Prefilter>,
+    /// Set when the whole pattern is one literal string.
+    lit: Option<Needle>,
+    /// A literal every match contains, when one is worth checking first.
+    req: Option<Needle>,
     names: Vec<Option<Box<str>>>,
     longest: bool,
     dfa_limit: usize,
@@ -176,6 +180,8 @@ impl RegexBuilder {
             dfa_rev = None;
         }
         let pre = Prefilter::new(&fwd);
+        let lit = whole_literal(&fwd);
+        let req = if lit.is_some() { None } else { required_literal(&ast, &fwd) };
         if names.len() > u32::MAX as usize / 2 {
             return Err(Error::new(ErrorKind::ProgramTooLarge, ""));
         }
@@ -189,6 +195,8 @@ impl RegexBuilder {
                 dfa_fwd,
                 dfa_rev,
                 pre,
+                lit,
+                req,
                 names,
                 longest: self.longest,
                 dfa_limit: self.dfa_limit,
@@ -375,6 +383,25 @@ impl Regex {
         }
         let anchored = inner.fwd.anchored_start();
         if anchored && start != 0 {
+            return Ok(None);
+        }
+        if let Some(n) = &inner.lit {
+            // A literal pattern is a substring search; leftmost-first and
+            // leftmost-longest agree on it.
+            let found = n.find(hay, start);
+            let scanned = found.map_or(hay.len(), |b| b + n.len()) - start;
+            fuel.burn(scanned as u64)?;
+            let Some(b) = found else { return Ok(None) };
+            if want == Want::Groups {
+                return self.search_pike(cache, hay, b, true, Want::Groups, fuel);
+            }
+            return Ok(Some(Match { start: b, end: b + n.len() }));
+        }
+        if let Some(n) = &inner.req
+            && n.find(hay, start).is_none()
+        {
+            // No match without this literal; charge the scan like any other.
+            fuel.burn((hay.len() - start) as u64)?;
             return Ok(None);
         }
         if !inner.longest

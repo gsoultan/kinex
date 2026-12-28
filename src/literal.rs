@@ -6,6 +6,7 @@
 //! chunks that the compiler turns into vector compares.
 
 use crate::prog::{Inst, Prog};
+use crate::syntax::{Op, Regexp};
 use crate::unicode::RUNE_ERROR;
 use crate::utf8::encode;
 
@@ -14,59 +15,145 @@ use crate::utf8::encode;
 pub(crate) enum Prefilter {
     /// One of up to three bytes.
     Bytes(u8, Option<u8>, Option<u8>),
-    /// A literal string of two bytes or more.
-    Literal(Box<[u8]>),
+    /// A literal string.
+    Literal(Needle),
 }
 
 const CHUNK: usize = 32;
 
-#[inline]
-fn hit1(c: &[u8; CHUNK], a: u8) -> bool {
-    c.iter().fold(0u8, |acc, &b| acc | u8::from(b == a)) != 0
+/// A bit per lane of `c` equal to `a`. Written so that LLVM emits a vector
+/// compare and a move-mask, not a loop.
+#[inline(always)]
+fn eq_mask(c: &[u8; CHUNK], a: u8) -> u32 {
+    let mut m = 0u32;
+    for (k, &x) in c.iter().enumerate() {
+        m |= u32::from(x == a) << k;
+    }
+    m
 }
 
-#[inline]
-fn hit2(c: &[u8; CHUNK], a: u8, b2: u8) -> bool {
-    c.iter().fold(0u8, |acc, &b| acc | u8::from(b == a) | u8::from(b == b2)) != 0
+#[inline(always)]
+fn chunk(h: &[u8], at: usize) -> Option<&[u8; CHUNK]> {
+    h.get(at..at.checked_add(CHUNK)?).and_then(|s| <&[u8; CHUNK]>::try_from(s).ok())
 }
 
-#[inline]
-fn hit3(c: &[u8; CHUNK], a: u8, b2: u8, b3: u8) -> bool {
-    c.iter().fold(0u8, |acc, &b| acc | u8::from(b == a) | u8::from(b == b2) | u8::from(b == b3)) != 0
+/// The low `n` bits set (all of them from `CHUNK` on).
+#[inline(always)]
+fn low_bits(n: usize) -> u32 {
+    if n >= CHUNK { u32::MAX } else { (1u32 << n) - 1 }
 }
 
 /// The first index at or after `from` holding one of the bytes.
+#[inline]
 pub(crate) fn find_bytes(h: &[u8], from: usize, a: u8, b: Option<u8>, c: Option<u8>) -> Option<usize> {
-    let tail = h.get(from..)?;
-    let is = |x: u8| x == a || Some(x) == b || Some(x) == c;
-    let (chunks, rest) = tail.as_chunks::<CHUNK>();
-    let mut base = from;
-    for arr in chunks {
-        let hit = match (b, c) {
-            (None, _) => hit1(arr, a),
-            (Some(b), None) => hit2(arr, a, b),
-            (Some(b), Some(c)) => hit3(arr, a, b, c),
-        };
-        if hit {
-            return arr.iter().position(|&x| is(x)).map(|k| base + k);
+    let mut i = from;
+    while let Some(arr) = chunk(h, i) {
+        let mut m = eq_mask(arr, a);
+        if let Some(b) = b {
+            m |= eq_mask(arr, b);
         }
-        base += CHUNK;
+        if let Some(c) = c {
+            m |= eq_mask(arr, c);
+        }
+        if m != 0 {
+            return Some(i + m.trailing_zeros() as usize);
+        }
+        i += CHUNK;
     }
-    rest.iter().position(|&x| is(x)).map(|k| base + k)
+    // Fewer than a chunk left: re-read the last chunk of the input, with
+    // the lanes already searched masked off, or go byte by byte when the
+    // whole input is shorter than a chunk.
+    let Some(base) = h.len().checked_sub(CHUNK) else {
+        let is = |x: u8| x == a || Some(x) == b || Some(x) == c;
+        return h.get(i..)?.iter().position(|&x| is(x)).map(|k| i + k);
+    };
+    let arr = chunk(h, base)?;
+    let mut m = eq_mask(arr, a);
+    if let Some(b) = b {
+        m |= eq_mask(arr, b);
+    }
+    if let Some(c) = c {
+        m |= eq_mask(arr, c);
+    }
+    m &= !low_bits(i.checked_sub(base)?);
+    (m != 0).then(|| base + m.trailing_zeros() as usize)
 }
 
-/// The first occurrence of `needle` (at least two bytes) at or after `from`.
-pub(crate) fn find_literal(h: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    // Scan for the rarest byte of the needle, then verify.
-    let (off, rare) = needle.iter().enumerate().min_by_key(|&(_, &b)| rank(b)).map(|(i, &b)| (i, b))?;
-    let mut pos = from + off;
-    loop {
-        let k = find_bytes(h, pos, rare, None, None)?;
-        let start = k - off;
-        if h.get(start..start + needle.len()) == Some(needle) {
-            return Some(start);
+/// A literal with the two rarest of its bytes picked out, so a scan tests
+/// both at once and rarely has to verify a false candidate (the "packed
+/// pair" technique).
+#[derive(Clone, Debug)]
+pub(crate) struct Needle {
+    bytes: Box<[u8]>,
+    o1: usize,
+    b1: u8,
+    o2: usize,
+    b2: u8,
+}
+
+impl Needle {
+    pub(crate) fn new(bytes: Vec<u8>) -> Option<Needle> {
+        let (o1, b1) = bytes.iter().copied().enumerate().min_by_key(|&(_, b)| rank(b))?;
+        let (o2, b2) = bytes
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(i, _)| i != o1)
+            .min_by_key(|&(_, b)| rank(b))
+            .unwrap_or((o1, b1));
+        Some(Needle { bytes: bytes.into_boxed_slice(), o1, b1, o2, b2 })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// The first occurrence at or after `from`.
+    #[inline]
+    pub(crate) fn find(&self, h: &[u8], from: usize) -> Option<usize> {
+        let n = self.bytes.len();
+        let last = h.len().checked_sub(n)?;
+        let mut s = from;
+        while s + CHUNK <= last + 1 {
+            let (Some(a), Some(b)) = (chunk(h, s + self.o1), chunk(h, s + self.o2)) else { break };
+            let mut m = eq_mask(a, self.b1) & eq_mask(b, self.b2);
+            while m != 0 {
+                let k = s + m.trailing_zeros() as usize;
+                if h.get(k..k + n) == Some(&*self.bytes) {
+                    return Some(k);
+                }
+                m &= m - 1;
+            }
+            s += CHUNK;
         }
-        pos = k + 1;
+        if s > last {
+            return None;
+        }
+        // Fewer than a chunk of candidate starts left: re-read the last
+        // chunk of them with the ones already tried masked off, or go one
+        // by one when there are fewer than a chunk in all.
+        let Some(base) = (last + 1).checked_sub(CHUNK) else {
+            while s <= last {
+                if h.get(s + self.o1) == Some(&self.b1)
+                    && h.get(s + self.o2) == Some(&self.b2)
+                    && h.get(s..s + n) == Some(&*self.bytes)
+                {
+                    return Some(s);
+                }
+                s += 1;
+            }
+            return None;
+        };
+        let (Some(a), Some(b)) = (chunk(h, base + self.o1), chunk(h, base + self.o2)) else { return None };
+        let mut m = eq_mask(a, self.b1) & eq_mask(b, self.b2) & !low_bits(s - base);
+        while m != 0 {
+            let k = base + m.trailing_zeros() as usize;
+            if h.get(k..k + n) == Some(&*self.bytes) {
+                return Some(k);
+            }
+            m &= m - 1;
+        }
+        None
     }
 }
 
@@ -90,16 +177,16 @@ impl Prefilter {
     pub(crate) fn find(&self, h: &[u8], from: usize) -> Option<usize> {
         match self {
             Prefilter::Bytes(a, b, c) => find_bytes(h, from, *a, *b, *c),
-            Prefilter::Literal(n) => find_literal(h, from, n),
+            Prefilter::Literal(n) => n.find(h, from),
         }
     }
 
     /// Builds a prefilter for the forward program, if one would help.
     pub(crate) fn new(prog: &Prog) -> Option<Prefilter> {
-        if let Some(lit) = literal_prefix(prog)
+        if let Some((lit, _)) = literal_prefix(prog)
             && lit.len() >= 2
         {
-            return Some(Prefilter::Literal(lit.into_boxed_slice()));
+            return Needle::new(lit).map(Prefilter::Literal);
         }
         let set = first_bytes(prog)?;
         let bytes: Vec<u8> =
@@ -113,9 +200,21 @@ impl Prefilter {
     }
 }
 
+/// The literal every match is, when the whole pattern is one (no
+/// assertions, no alternatives, no case folding): then a search is a
+/// substring search and nothing else.
+pub(crate) fn whole_literal(prog: &Prog) -> Option<Needle> {
+    match literal_prefix(prog)? {
+        (lit, true) if !lit.is_empty() && !prog.anchored_start() => Needle::new(lit),
+        _ => None,
+    }
+}
+
 /// The runes every match begins with, as bytes: Go's `Prog.Prefix`, minus
 /// any U+FFFD (an invalid byte decodes to it but is not its encoding).
-fn literal_prefix(prog: &Prog) -> Option<Vec<u8>> {
+/// The second value says whether the literal is the whole match: what
+/// follows it leads to `Match` with nothing else in between.
+fn literal_prefix(prog: &Prog) -> Option<(Vec<u8>, bool)> {
     let mut pc = prog.start;
     let mut out = Vec::new();
     let mut buf = [0u8; 4];
@@ -133,7 +232,14 @@ fn literal_prefix(prog: &Prog) -> Option<Vec<u8>> {
             _ => break,
         }
     }
-    Some(out)
+    for _ in 0..prog.insts.len() {
+        match prog.inst(pc) {
+            Inst::Nop { next } | Inst::Save { next, .. } => pc = next,
+            Inst::Match => return Some((out, true)),
+            _ => break,
+        }
+    }
+    Some((out, false))
 }
 
 /// The bytes a match can begin with, as a 256-bit set, or `None` when that
@@ -204,5 +310,80 @@ fn lead_bytes(lo: u32, hi: u32, add: &mut impl FnMut(u32)) {
         for b in (a >> shift)..=(z >> shift) {
             add(if shift == 0 { b } else { b | mark });
         }
+    }
+}
+
+/// A literal every match contains, found from the syntax tree, for
+/// patterns whose matches do not begin with one (such as `\bsk-ant-\w+`):
+/// an input without it cannot match, and most inputs a WAF sees do not.
+pub(crate) fn required_literal(re: &Regexp, prog: &Prog) -> Option<Needle> {
+    let lit = required(re)?;
+    let prefix = literal_prefix(prog).map_or(0, |(p, _)| p.len());
+    if lit.len() < 3 || lit.len() <= prefix {
+        return None;
+    }
+    Needle::new(lit)
+}
+
+/// The bytes `re` always matches exactly, when it is a fixed string.
+fn exact(re: &Regexp) -> Option<Vec<u8>> {
+    match &re.op {
+        Op::Literal { runes, fold: false } => {
+            let mut out = Vec::with_capacity(runes.len());
+            let mut buf = [0u8; 4];
+            for &r in runes {
+                let n = encode(r, &mut buf);
+                // An invalid byte also matches U+FFFD, so it is not fixed.
+                if r == RUNE_ERROR || n == 0 {
+                    return None;
+                }
+                out.extend_from_slice(buf.get(..n)?);
+            }
+            Some(out)
+        }
+        Op::EmptyMatch | Op::Look(_) => Some(Vec::new()),
+        Op::Capture { sub, .. } => exact(sub),
+        Op::Concat(subs) => {
+            let mut out = Vec::new();
+            for s in subs {
+                out.extend(exact(s)?);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// The longest literal that occurs in every match of `re`.
+fn required(re: &Regexp) -> Option<Vec<u8>> {
+    if let Some(e) = exact(re) {
+        return (!e.is_empty()).then_some(e);
+    }
+    let better = |a: Option<Vec<u8>>, b: Option<Vec<u8>>| match (a, b) {
+        (Some(a), Some(b)) => Some(if b.len() > a.len() { b } else { a }),
+        (a, b) => a.or(b),
+    };
+    match &re.op {
+        Op::Capture { sub, .. } | Op::Plus { sub, .. } => required(sub),
+        Op::Repeat { min, sub, .. } if *min >= 1 => required(sub),
+        Op::Concat(subs) => {
+            let mut best = None;
+            let mut run = Vec::new();
+            for s in subs {
+                if let Some(e) = exact(s) {
+                    run.extend(e);
+                    continue;
+                }
+                if !run.is_empty() {
+                    best = better(best, Some(core::mem::take(&mut run)));
+                }
+                best = better(best, required(s));
+            }
+            if !run.is_empty() {
+                best = better(best, Some(run));
+            }
+            best
+        }
+        _ => None,
     }
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["."]
+members = [".", "bench"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,6 +31,10 @@ opt-level = 2
 codegen-units = 1
 lto = "fat"
 panic = "abort"
+
+[profile.profiling]
+inherits = "release"
+debug = true
 
 [profile.bench]
 codegen-units = 1
