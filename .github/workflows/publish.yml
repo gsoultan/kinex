@@ -1,0 +1,67 @@
+name: publish
+
+# Publishes kinex to crates.io when a version tag is pushed. Tags are
+# pushed by hand; nothing here creates one.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # Protect this environment in the repository settings (required
+    # reviewer) to add a second approval before anything is published.
+    environment: crates-io
+    permissions:
+      contents: read
+      # Trusted publishing: crates.io exchanges this OIDC token for a
+      # short-lived publish token, so no long-lived secret is stored.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/oracle/go.mod
+          cache-dependency-path: tools/oracle/go.sum
+
+      - name: Tag matches the crate version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "kinex") | .version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match kinex $version in Cargo.toml"
+            exit 1
+          fi
+
+      # The same gates as CI, on exactly the commit being published.
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace --release
+      - name: Package
+        run: cargo package -p kinex
+
+      - name: Authenticate with crates.io (trusted publishing)
+        id: auth
+        if: ${{ !vars.USE_CARGO_TOKEN }}
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish
+        env:
+          # Trusted publishing once the crate exists; the stored token only
+          # for the very first release, which crates.io requires to be made
+          # with a token (set the variable USE_CARGO_TOKEN=1 for that run).
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p kinex
