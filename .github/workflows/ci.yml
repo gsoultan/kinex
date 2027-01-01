@@ -70,3 +70,40 @@ jobs:
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts
+
+  # The benchmark regression gate: the pull request's base and head, timed
+  # by one harness on one runner in alternating runs, on gwaf's and the
+  # CRS's patterns. Fails when head is more than 5% slower in the geometric
+  # mean, or more than half again as slow on any one pattern.
+  bench:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: head
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: head/tools/oracle/go.mod
+          cache-dependency-path: head/tools/oracle/go.sum
+      - name: Build the harness against base and head
+        run: |
+          mkdir -p base/bench/src/bin
+          cp head/bench/src/bin/kinex-gate.rs base/bench/src/bin/
+          cp head/bench/src/quote.rs base/bench/src/
+          (cd head && cargo build --release -p kinex-bench --bin kinex-gate)
+          (cd base && cargo build --release -p kinex-bench --bin kinex-gate)
+          (cd head/tools/oracle && go run . crs-patterns) > crs-patterns.txt
+      - name: Compare
+        run: |
+          set -- head/tests/data/gwaf-patterns.txt crs-patterns.txt -- head/tests/data/gwaf-inputs.txt
+          base/target/release/kinex-gate time "$@" base1.tsv
+          head/target/release/kinex-gate time "$@" head1.tsv
+          head/target/release/kinex-gate time "$@" head2.tsv
+          base/target/release/kinex-gate time "$@" base2.tsv
+          head/target/release/kinex-gate compare base1.tsv,base2.tsv head1.tsv,head2.tsv
