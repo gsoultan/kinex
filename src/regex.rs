@@ -4,6 +4,7 @@
 //! The public matcher: compiles a pattern once, then answers searches by
 //! choosing the cheapest engine that gives Go's answer.
 
+use crate::backtrack::{self, BackCache};
 use crate::classes::ClassMap;
 use crate::dfa::{Dfa, DfaCache, Stop};
 use crate::error::{Error, ErrorKind};
@@ -104,6 +105,7 @@ pub struct Cache {
     pike: Option<PikeCache>,
     fwd: Option<DfaCache>,
     rev: Option<DfaCache>,
+    back: BackCache,
     slots: Vec<usize>,
 }
 
@@ -115,6 +117,7 @@ impl Cache {
         self.pike.as_ref().map_or(0, PikeCache::heap_bytes)
             + self.fwd.as_ref().map_or(0, DfaCache::heap_bytes)
             + self.rev.as_ref().map_or(0, DfaCache::heap_bytes)
+            + self.back.heap_bytes()
             + self.slots.capacity() * core::mem::size_of::<usize>()
     }
 }
@@ -184,7 +187,7 @@ impl RegexBuilder {
         let pre = Prefilter::new(&fwd);
         let lit = whole_literal(&fwd);
         let head = anchored_prefix(&fwd);
-        let req = if lit.is_some() { None } else { required_literal(&ast, &fwd) };
+        let req = if lit.is_some() { None } else { required_literal(&ast, &fwd, pre.as_ref()) };
         if names.len() > u32::MAX as usize / 2 {
             return Err(Error::new(ErrorKind::ProgramTooLarge, ""));
         }
@@ -249,7 +252,7 @@ impl Regex {
 
     /// A fresh cache for this regex.
     pub fn create_cache(&self) -> Cache {
-        Cache { id: self.inner.id, pike: None, fwd: None, rev: None, slots: Vec::new() }
+        Cache { id: self.inner.id, pike: None, fwd: None, rev: None, back: BackCache::default(), slots: Vec::new() }
     }
 
     fn with_cache<T>(&self, f: impl FnOnce(&mut Cache) -> T) -> T {
@@ -373,6 +376,7 @@ impl Regex {
         Ok(true)
     }
 
+    #[inline(always)]
     fn search(
         &self,
         cache: &mut Cache,
@@ -427,6 +431,7 @@ impl Regex {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn search_dfa(
         &self,
         cache: &mut Cache,
@@ -457,7 +462,20 @@ impl Regex {
         if want == Want::Span {
             return Ok(Some(Match { start: begin, end }));
         }
-        // Groups: run the Pike VM over just the match.
+        // Groups: the backtracker over just the match when it is small
+        // enough, as Go does, else the Pike VM.
+        if backtrack::fits(&inner.fwd, end - begin) {
+            let n = inner.fwd.num_slots;
+            if cache.slots.len() < n {
+                cache.slots.resize(n, NONE);
+            }
+            let slots = cache.slots.get_mut(..n).unwrap_or(&mut []);
+            match backtrack::search(&inner.fwd, &mut cache.back, hay, begin, end, slots, fuel) {
+                Ok(true) => return Ok(Some(Match { start: begin, end })),
+                Err(Stop::OutOfFuel) => return Err(Stop::OutOfFuel),
+                Ok(false) | Err(Stop::GaveUp) => {}
+            }
+        }
         let r = self.search_pike(cache, hay, begin, true, Want::Groups, fuel)?;
         Ok(r)
     }

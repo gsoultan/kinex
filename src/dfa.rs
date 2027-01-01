@@ -41,6 +41,8 @@ const F_AT_START: u8 = 1 << 1;
 const F_PREV_NL: u8 = 1 << 2;
 const F_PREV_WORD: u8 = 1 << 3;
 const F_HAS_LOOK: u8 = 1 << 4;
+/// Set scans: every pattern of the set has matched.
+const F_DONE: u8 = 1 << 5;
 
 /// Why a DFA scan stopped without an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +71,10 @@ pub(crate) struct Dfa {
     /// reach an assertion. A state none of whose instructions can needs no
     /// context, which keeps the state count down.
     reaches_look: Vec<bool>,
+    /// For a set: how many patterns can match. A set scan keeps each
+    /// pattern's `Match` in the state once reached, so a state knows which
+    /// patterns have matched so far. Zero for a single regex.
+    set_total: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -227,7 +233,13 @@ impl Dfa {
                 }
             }
         }
-        Dfa { first, ctx_mask, stride: classes.len() + 1, eoi: classes.len(), reaches_look: reaches }
+        Dfa { first, ctx_mask, stride: classes.len() + 1, eoi: classes.len(), reaches_look: reaches, set_total: 0 }
+    }
+
+    /// A DFA for a set of patterns compiled into one program, `total` of
+    /// which can match.
+    pub(crate) fn new_set(prog: &Prog, classes: &ClassMap, total: usize) -> Dfa {
+        Dfa { set_total: total, ..Dfa::new(prog, classes, false) }
     }
 
     fn needs_ctx(&self, key: &[u32]) -> bool {
@@ -255,7 +267,10 @@ impl Dfa {
         f & self.ctx_mask
     }
 
-    /// The start state for a scan at a position with context `ctx`.
+    /// The start state for a scan at a position with context `ctx`. Every
+    /// search begins here, so the cached case is inlined into the callers
+    /// and building a new start state is not.
+    #[inline(always)]
     pub(crate) fn start(
         &self,
         prog: &Prog,
@@ -271,6 +286,20 @@ impl Dfa {
         {
             return Ok(s);
         }
+        self.new_start(prog, cache, anchored, f, slot, tag_start)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn new_start(
+        &self,
+        prog: &Prog,
+        cache: &mut DfaCache,
+        anchored: bool,
+        f: u8,
+        slot: usize,
+        tag_start: bool,
+    ) -> Result<u32, Stop> {
         let pc = if anchored { prog.start } else { prog.start_unanchored };
         // A state is the list of instructions the next step starts from,
         // before following any empty transition: the assertions on those
@@ -408,7 +437,13 @@ impl Dfa {
         let mut key = core::mem::take(&mut cache.keybuf);
         key.clear();
         key.extend_from_slice(cache.keys.get(ks..ks + st.key_len as usize).unwrap_or(&[]));
-        fuel.burn(key.len() as u64 + 1)?;
+        // Every early return below hands the scratch buffers back first, so a
+        // search that runs out of fuel here does not make the next one
+        // allocate them again.
+        if let Err(e) = fuel.burn(key.len() as u64 + 1) {
+            cache.keybuf = key;
+            return Err(e.into());
+        }
 
         let eoi = c == self.eoi;
         let (nl, word, rep) = if eoi {
@@ -458,7 +493,12 @@ impl Dfa {
             match inst {
                 Inst::Match => {
                     matched = true;
-                    if self.first {
+                    if self.set_total > 0 {
+                        // Stays in every later state: this pattern matched.
+                        if cache.sparse_insert(pc) {
+                            next.push(pc);
+                        }
+                    } else if self.first {
                         break;
                     }
                 }
@@ -480,7 +520,12 @@ impl Dfa {
                 }
             }
         }
-        fuel.burn(q.len() as u64)?;
+        if let Err(e) = fuel.burn(q.len() as u64) {
+            cache.q = q;
+            cache.next = next;
+            cache.keybuf = key;
+            return Err(e.into());
+        }
         let mut flags = if matched { F_MATCH } else { 0 };
         if !eoi {
             if nl {
@@ -491,6 +536,11 @@ impl Dfa {
             }
         }
         flags &= F_MATCH | self.ctx_mask;
+        if self.set_total > 0
+            && next.iter().filter(|&&pc| matches!(prog.inst(pc), Inst::Match)).count() >= self.set_total
+        {
+            flags |= F_DONE;
+        }
         if self.needs_ctx(&next) {
             flags |= F_HAS_LOOK;
         }
@@ -520,6 +570,7 @@ impl Dfa {
     /// Forward scan from `start`: the end of the leftmost-first match, or
     /// with `earliest`, the first position any match is known to end.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     pub(crate) fn find_fwd(
         &self,
         prog: &Prog,
@@ -694,6 +745,106 @@ impl Dfa {
             last = Some(i);
         }
         Ok(last)
+    }
+
+    /// Scans all of `hay` with a set DFA and marks in `out` (a bit per
+    /// pattern, pattern `i` being the `Match` at `match_pcs[i]`) every
+    /// pattern that matches somewhere, stopping early once all have.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn find_set(
+        &self,
+        prog: &Prog,
+        classes: &ClassMap,
+        cache: &mut DfaCache,
+        hay: &[u8],
+        match_pcs: &[u32],
+        out: &mut [u64],
+        fuel: &mut Fuel,
+    ) -> Result<(), Stop> {
+        cache.resets = 0;
+        cache.progress_at_reset = 0;
+        cache.states_at_reset = 0;
+        let ctx = |i: usize| Ctx { at_start: i == 0, prev: i.checked_sub(1).and_then(|k| hay.get(k)).copied() };
+        let mut s = self.start(prog, cache, false, ctx(0), false)? & ID_MASK;
+        let len = hay.len();
+        let mut i = 0;
+        let mut burned = 0;
+        let afford = |fuel: &Fuel, burned: usize| -> usize {
+            let budget = fuel.remaining().saturating_add(burned as u64);
+            if budget >= len as u64 { len } else { budget as usize }
+        };
+        let mut end = afford(fuel, burned);
+        let mut done = false;
+        while i < end {
+            let Some(&b) = hay.get(i) else { break };
+            let (c, w) = if b < 0x80 {
+                (classes.ascii(b) as usize, 1)
+            } else {
+                let (r, w) = decode(hay, i);
+                (classes.of(r) as usize, w)
+            };
+            let mut t = cache.trans.get(s as usize + c).copied().unwrap_or(UNKNOWN);
+            if t & TAGS == 0 {
+                s = t;
+                i += w;
+                continue;
+            }
+            if t == UNKNOWN {
+                fuel.burn((i - burned) as u64)?;
+                burned = i;
+                let resets = cache.resets;
+                t = self.compute(prog, classes, cache, s, c, fuel)?;
+                if cache.resets != resets {
+                    self.check_progress(cache, i)?;
+                }
+                end = afford(fuel, burned);
+            }
+            if t == DEAD {
+                // Only a state with no pattern matched yet can die.
+                fuel.burn((i - burned) as u64)?;
+                return Ok(());
+            }
+            s = t & ID_MASK;
+            i += w;
+            if t & TAG_MATCH != 0 && self.state_flags(cache, s) & F_DONE != 0 {
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            if i < len {
+                fuel.burn((i - burned) as u64 + 1)?;
+                return Err(Stop::OutOfFuel);
+            }
+            fuel.burn((len - burned.min(len)) as u64)?;
+            let mut t = cache.trans.get(s as usize + self.eoi).copied().unwrap_or(UNKNOWN);
+            if t == UNKNOWN {
+                t = self.compute(prog, classes, cache, s, self.eoi, fuel)?;
+            }
+            if t == DEAD {
+                return Ok(());
+            }
+            s = t & ID_MASK;
+        } else {
+            fuel.burn((i - burned) as u64)?;
+        }
+        // The final state holds the `Match` of every pattern that matched.
+        let idx = s as usize / self.stride;
+        let Some(st) = cache.states.get(idx) else { return Ok(()) };
+        let ks = st.key_start as usize;
+        for &pc in cache.keys.get(ks..ks + st.key_len as usize).unwrap_or(&[]) {
+            if let Ok(p) = match_pcs.binary_search(&pc)
+                && let Some(w) = out.get_mut(p / 64)
+            {
+                *w |= 1 << (p % 64);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn state_flags(&self, cache: &DfaCache, s: u32) -> u8 {
+        cache.states.get(s as usize / self.stride).map_or(0, |st| st.flags)
     }
 
     /// After a cache clear: give up when clears come faster than the scan

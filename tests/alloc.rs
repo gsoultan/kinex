@@ -111,6 +111,33 @@ fn searches_do_not_allocate_after_warm_up() {
             failures.push(format!("{}: {n} allocations", re.as_str()));
         }
     }
+    // Sets: one scan for every rule, with the default cache and one small
+    // enough to reset (and fall back to rule-by-rule) during the pass.
+    let texts: Vec<&str> = regexes.iter().map(Regex::as_str).collect();
+    for limit in [kinex::DEFAULT_SET_DFA_CACHE_LIMIT, 8 << 10] {
+        let set = kinex::RegexSetBuilder::new(&texts).dfa_cache_limit(limit).build().unwrap();
+        let mut cache = set.create_cache();
+        let mut out = set.empty_matches();
+        let mut pass = |cache: &mut kinex::SetCache| {
+            let mut n = 0;
+            for h in &inputs {
+                set.matches_with(cache, h, &mut Fuel::unlimited(), &mut out).unwrap();
+                n += out.iter().count();
+                let _ = set.matches_with(cache, h, &mut Fuel::new(7), &mut out);
+            }
+            n
+        };
+        let warm = pass(&mut cache) + pass(&mut cache);
+        COUNT.store(0, Ordering::SeqCst);
+        ON.store(true, Ordering::SeqCst);
+        let measured = pass(&mut cache);
+        ON.store(false, Ordering::SeqCst);
+        assert_eq!(warm, 2 * measured);
+        let n = COUNT.load(Ordering::SeqCst);
+        if n != 0 {
+            failures.push(format!("RegexSet of {} (limit {limit}): {n} allocations", texts.len()));
+        }
+    }
     assert!(failures.is_empty(), "{} of {} regexes allocated:\n{}", failures.len(), regexes.len(), failures.join("\n"));
     eprintln!("{} regexes x {} inputs: no allocation after warm-up", regexes.len(), inputs.len());
 }

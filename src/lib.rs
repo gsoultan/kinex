@@ -44,6 +44,7 @@
 )]
 #![warn(missing_docs)]
 
+mod backtrack;
 mod classes;
 mod dfa;
 mod error;
@@ -52,6 +53,7 @@ mod literal;
 mod pikevm;
 mod prog;
 mod regex;
+mod set;
 mod syntax;
 mod utf8;
 
@@ -61,6 +63,7 @@ pub mod unicode;
 pub use error::{Error, ErrorKind};
 pub use fuel::{Fuel, OutOfFuel};
 pub use regex::{Cache, Captures, DEFAULT_DFA_CACHE_LIMIT, DEFAULT_SIZE_LIMIT, FindIter, Match, Regex, RegexBuilder};
+pub use set::{DEFAULT_SET_DFA_CACHE_LIMIT, RegexSet, RegexSetBuilder, SetCache, SetMatches};
 
 /// The README's examples, compiled and run as doctests.
 #[cfg(doctest)]

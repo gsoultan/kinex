@@ -178,3 +178,51 @@ fn one_regex_many_threads() {
         }
     });
 }
+
+/// Group extraction on a short match runs the bounded backtracker. However
+/// the program branches, its memory stays under its caps (32 KiB of bits,
+/// 16Ki pending branches), its answer is the Pike VM's, and fuel bounds it
+/// like every other search.
+#[test]
+fn backtracker_is_bounded() {
+    let pats = [
+        r"((a|a|a|a)*)*(b)",
+        r"(?:(a*)*)*(a*)(a*)b",
+        r"((?:a|aa|aaa|aaaa)+)+(x|b)",
+        r"(\w*)(\w*)(\w*)(\w*)(\w*)(b)\b",
+        r"((?:[\s\S]*?)*?)(b)",
+    ];
+    for pat in pats {
+        let re = Regex::new(pat).unwrap();
+        let pike = RegexBuilder::new(pat).dfa_cache_limit(0).build().unwrap();
+        for n in [1usize, 16, 100, 400, 2000] {
+            let mut hay = vec![b'a'; n];
+            hay.push(b'b');
+            let mut cache = re.create_cache();
+            let mut slots = vec![None; 2 * re.captures_len()];
+            let mut full = Fuel::unlimited();
+            assert!(re.captures_read_with(&mut cache, &hay, 0, &mut slots, &mut full).unwrap(), "{pat} {n}");
+            let mut want = vec![None; 2 * re.captures_len()];
+            let mut pcache = pike.create_cache();
+            assert!(pike.captures_read_with(&mut pcache, &hay, 0, &mut want, &mut Fuel::unlimited()).unwrap());
+            assert_eq!(slots, want, "{pat} over {n} bytes: backtracker and Pike VM disagree");
+            assert!(
+                cache.heap_bytes() <= 4 * kinex::DEFAULT_DFA_CACHE_LIMIT + 256 * 1024,
+                "{pat}: {}",
+                cache.heap_bytes()
+            );
+            let cost = u64::MAX - full.remaining();
+            for budget in [0, 1, cost / 3, cost.saturating_sub(1)] {
+                let mut fresh = re.create_cache();
+                let mut fuel = Fuel::new(budget);
+                match re.captures_read_with(&mut fresh, &hay, 0, &mut slots, &mut fuel) {
+                    Err(OutOfFuel) => assert_eq!(fuel.remaining(), 0),
+                    Ok(found) => {
+                        assert!(found, "{pat}: budget {budget} changed the answer");
+                        assert_eq!(slots, want, "{pat}: budget {budget} changed the groups");
+                    }
+                }
+            }
+        }
+    }
+}
