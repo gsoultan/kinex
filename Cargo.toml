@@ -20,7 +20,9 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["regex", "re2", "waf", "dfa", "linear-time"]
 categories = ["text-processing"]
-exclude = ["tests/data/*", "tools/*"]
+# The tests need Go and data that are not shipped; the crate is the library.
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
+documentation = "https://docs.rs/kinex"
 
 [dependencies]
 
