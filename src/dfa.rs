@@ -103,6 +103,11 @@ pub(crate) struct DfaCache {
     keybuf: Vec<u32>,
     /// Times the cache was cleared during the current scan.
     resets: u32,
+    /// Whether the cache has filled and been cleared at least once. From
+    /// then on it counts as full when a new state would not fit in the
+    /// capacity its vectors already have, as well as at its byte limit, so
+    /// it never allocates again whatever states later inputs need.
+    matured: bool,
     progress_at_reset: usize,
     states_at_reset: usize,
 }
@@ -139,6 +144,7 @@ impl DfaCache {
             next: Vec::with_capacity(n),
             keybuf: Vec::with_capacity(n),
             resets: 0,
+            matured: false,
             progress_at_reset: 0,
             states_at_reset: 0,
         }
@@ -148,7 +154,14 @@ impl DfaCache {
         self.trans.len() * 4 + self.keys.len() * 4 + self.states.len() * 12 + self.table.len() * 4
     }
 
+    /// Stops the cache from growing: from now on it is full when a new
+    /// state would not fit in the capacity it already has.
+    pub(crate) fn freeze(&mut self) {
+        self.matured = true;
+    }
+
     fn clear(&mut self) {
+        self.matured = true;
         self.trans.clear();
         self.states.clear();
         self.keys.clear();
@@ -364,6 +377,14 @@ impl Dfa {
         // A new state. Make room first.
         let need = self.stride * 4 + key.len() * 4 + 12 + 8;
         if cache.memory() + need > cache.limit {
+            return Err(Stop::GaveUp);
+        }
+        if cache.matured
+            && (cache.states.len() == cache.states.capacity()
+                || cache.keys.len() + key.len() > cache.keys.capacity()
+                || cache.trans.len() + self.stride > cache.trans.capacity()
+                || (cache.states.len() + 1) * 2 > cache.table.len())
+        {
             return Err(Stop::GaveUp);
         }
         if (cache.states.len() + 1) * 2 > cache.table.len() {

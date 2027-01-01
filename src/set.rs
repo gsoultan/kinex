@@ -10,6 +10,16 @@
 //! so the state at the end of the input names every pattern that matched.
 //! When the DFA cannot be used (its cache keeps filling), the set falls back
 //! to searching with each pattern on its own, which gives the same answer.
+//!
+//! The DFA pays only when its states settle: with many unrelated patterns
+//! the combined states are many, each costly to build, and every input
+//! builds new ones. All 274 of the CRS's rules as one set were 30x slower
+//! than rule by rule that way. So a cache measures what its scans cost, in
+//! fuel (which counts the work of building states as well as the bytes
+//! read), and when the DFA costs more than [`MAX_WORK_PER_BYTE`] per byte
+//! over a window it searches rule by rule for a while, doubling that while
+//! each retry fails. The measure is work, not time, so the choice is the
+//! same on every machine and every run.
 
 use crate::classes::ClassMap;
 use crate::dfa::{Dfa, DfaCache, Stop};
@@ -68,9 +78,50 @@ pub struct SetCache {
     dfa: Option<DfaCache>,
     each: Vec<Cache>,
     scratch: Vec<u64>,
+    /// Bytes the DFA scanned in the current window, and the fuel it spent.
+    win_bytes: u64,
+    win_work: u64,
+    /// Bytes left to search rule by rule before the DFA is tried again, and
+    /// how many the next time it does not pay.
+    off_left: u64,
+    backoff: u64,
 }
 
+/// A set DFA that settles costs about one unit of fuel per byte (gwaf's
+/// rules: 3); one that does not, hundreds (the CRS's: 260 to 460).
+const MAX_WORK_PER_BYTE: u64 = 32;
+/// Bytes a window must scan before a DFA that stays under budget is judged
+/// to pay. One over budget is judged as soon as it has spent the window's
+/// budget, however few bytes that took.
+const WINDOW: u64 = 16 * 1024;
+const FIRST_BACKOFF: u64 = 256 * 1024;
+const MAX_BACKOFF: u64 = 64 * 1024 * 1024;
+
 impl SetCache {
+    /// Adds a DFA scan to the window and decides whether the DFA pays.
+    ///
+    /// A DFA that does not pay stops growing too: its cache keeps the
+    /// memory it has and reuses it on each retry, so a search never
+    /// allocates for a DFA that is mostly switched off.
+    fn judge(&mut self, bytes: u64, work: u64) {
+        self.win_bytes = self.win_bytes.saturating_add(bytes);
+        self.win_work = self.win_work.saturating_add(work);
+        let budget = MAX_WORK_PER_BYTE * WINDOW;
+        if self.win_work > budget && self.win_work > MAX_WORK_PER_BYTE.saturating_mul(self.win_bytes) {
+            self.off_left = self.backoff;
+            if let Some(d) = self.dfa.as_mut() {
+                d.freeze();
+            }
+            self.backoff = self.backoff.saturating_mul(2).min(MAX_BACKOFF);
+        } else if self.win_bytes >= WINDOW || self.win_work > budget {
+            self.backoff = FIRST_BACKOFF;
+        } else {
+            return;
+        }
+        self.win_bytes = 0;
+        self.win_work = 0;
+    }
+
     /// The heap memory this cache holds, in bytes.
     pub fn heap_bytes(&self) -> usize {
         self.dfa.as_ref().map_or(0, DfaCache::heap_bytes)
@@ -245,6 +296,10 @@ impl RegexSet {
             dfa: None,
             each: self.inner.regexes.iter().map(Regex::create_cache).collect(),
             scratch: vec![0; self.len().div_ceil(64)],
+            win_bytes: 0,
+            win_work: 0,
+            off_left: 0,
+            backoff: FIRST_BACKOFF,
         }
     }
 
@@ -285,12 +340,18 @@ impl RegexSet {
             *cache = self.create_cache();
         }
         out.reset(self.len());
-        if let Some(dfa) = &inner.dfa {
+        let len = hay.len() as u64;
+        if cache.off_left > 0 {
+            cache.off_left = cache.off_left.saturating_sub(len.max(1));
+        } else if let Some(dfa) = &inner.dfa {
             let dcache = cache.dfa.get_or_insert_with(|| DfaCache::new(&inner.prog, inner.dfa_limit));
             for w in cache.scratch.iter_mut() {
                 *w = 0;
             }
-            match dfa.find_set(&inner.prog, &inner.classes, dcache, hay, &inner.sorted_pcs, &mut cache.scratch, fuel) {
+            let before = fuel.remaining();
+            let r = dfa.find_set(&inner.prog, &inner.classes, dcache, hay, &inner.sorted_pcs, &mut cache.scratch, fuel);
+            cache.judge(len, before - fuel.remaining());
+            match r {
                 Ok(()) => {
                     // Bits are by position in the sorted pcs; map back.
                     for (k, &w) in cache.scratch.iter().enumerate() {

@@ -128,3 +128,35 @@ fn set_basics() {
     let m = set.matches(b"..p7q..p149q..p64q");
     assert_eq!(m.iter().collect::<Vec<_>>(), [7, 64, 149]);
 }
+
+/// A set whose DFA never settles (the CRS's 274 rules: hundreds of units of
+/// work per byte building states) must not cost much more than running each
+/// rule: the cache notices and searches rule by rule. Measured in fuel, so
+/// the test is exact and does not depend on the machine. A set whose DFA
+/// does settle (gwaf's rules) must keep using it and cost less.
+#[test]
+fn a_set_costs_no_more_than_its_rules() {
+    let cost = |pats: &[String], inputs: &[Vec<u8>]| {
+        let set = RegexSet::new(pats).unwrap();
+        let rules: Vec<Regex> = pats.iter().map(|p| Regex::new(p).unwrap()).collect();
+        let mut sc = set.create_cache();
+        let mut out = set.empty_matches();
+        let mut caches: Vec<_> = rules.iter().map(Regex::create_cache).collect();
+        let (mut set_fuel, mut each_fuel) = (Fuel::unlimited(), Fuel::unlimited());
+        for _ in 0..3 {
+            for h in inputs {
+                set.matches_with(&mut sc, h, &mut set_fuel, &mut out).unwrap();
+                for (re, c) in rules.iter().zip(caches.iter_mut()) {
+                    re.is_match_with(c, h, &mut each_fuel).unwrap();
+                }
+            }
+        }
+        (u64::MAX - set_fuel.remaining(), u64::MAX - each_fuel.remaining())
+    };
+    let (set, each) = cost(&strings(lines("crs-patterns")), &lines("crs-inputs"));
+    assert!(set < 2 * each, "CRS as a set spent {set} fuel, rule by rule {each}");
+    let mut gwaf = read_quoted("tests/data/gwaf-inputs.txt");
+    gwaf.truncate(5000);
+    let (set, each) = cost(&strings(read_quoted("tests/data/gwaf-patterns.txt")), &gwaf);
+    assert!(set < each, "gwaf's rules as a set spent {set} fuel, rule by rule {each}");
+}
