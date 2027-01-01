@@ -184,6 +184,11 @@ fn random_pattern(r: &mut Rng, depth: usize) -> String {
         "\\x{FFFD}",
         "\\n",
         "(?i:k)",
+        "(?i:sel)",
+        "(?i:abc)",
+        "(?i:ks)",
+        "abc",
+        "ka",
         "\\.",
         "[\\x00-\\x{10FFFF}]",
         "x*",
@@ -230,6 +235,13 @@ fn random_input(r: &mut Rng) -> Vec<u8> {
         "\u{FFFD}".as_bytes(),
         b".",
         "😀".as_bytes(),
+        "\u{17F}".as_bytes(),
+        b"S",
+        b"s",
+        b"abc",
+        b"ABC",
+        b"sEl",
+        b"aBc",
     ];
     let n = r.below(9);
     let mut v = Vec::new();
@@ -244,7 +256,7 @@ fn random_patterns() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let mut o = Oracle::start();
     let mut t = Tally::default();
-    for _ in 0..6000 {
+    for _ in 0..12000 {
         let p = random_pattern(&mut r, 4);
         let ins: Vec<Vec<u8>> = (0..24).map(|_| random_input(&mut r)).collect();
         let refs: Vec<&[u8]> = ins.iter().map(Vec::as_slice).collect();
@@ -362,4 +374,55 @@ fn syntax_errors() {
         check(&mut o, &mut t, deep(open, n).as_bytes(), ins, 0);
     }
     report("syntax", &t);
+}
+
+/// Case-insensitive literals around the two ASCII letters whose fold orbit
+/// leaves ASCII: `k` (U+212A KELVIN SIGN) and `s` (U+017F LATIN SMALL LETTER
+/// LONG S). A literal prefilter that folds only ASCII would miss them.
+#[test]
+fn folded_literals() {
+    let pats = [
+        r"(?i)\bselect\b",
+        r"(?i)union\s+select",
+        r"(?i)kelvin",
+        r"(?i)xsk\d",
+        r"x(?i:sks)y",
+        r"(?i)abc\d+DEF",
+        r"(?i)passwd",
+        r"(?i)a.cmask",
+        r"\w+(?i)TASK\d",
+        r"(?i)(?:script|style)x",
+    ];
+    let ins: Vec<Vec<u8>> = [
+        "SELECT",
+        "ſelect",
+        "ſELECT",
+        "union  ſelect",
+        "UNION\tSELECT",
+        "\u{212A}elvin",
+        "KELVIN",
+        "x\u{17F}\u{212A}1",
+        "xſ\u{212A}ſy",
+        "XSKSY",
+        "xsksy",
+        "ABC12def",
+        "aBc1dEf",
+        "paſſwd",
+        "PASSWD",
+        "aXcma\u{17F}\u{212A}",
+        "ab_TA\u{17F}\u{212A}9",
+        "SCRIPTx",
+        "\u{17F}tylex",
+        "",
+    ]
+    .iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    let refs: Vec<&[u8]> = ins.iter().map(Vec::as_slice).collect();
+    let mut o = Oracle::start();
+    let mut t = Tally::default();
+    for p in pats {
+        check(&mut o, &mut t, p.as_bytes(), &refs, 1);
+    }
+    report("folded literals", &t);
 }

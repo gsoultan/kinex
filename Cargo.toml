@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [".", "bench"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +12,7 @@ repository = "https://github.com/gsoultan/kinex"
 
 [package]
 name = "kinex"
-description = "A linear-time regular-expression engine with Go RE2 semantics: byte input, a Pike VM and a lazy DFA, metered by fuel, allocation-free after warm-up."
+description = "A linear-time regular-expression engine with Go RE2 semantics: byte input, a lazy DFA, regex sets, metered by fuel, allocation-free after warm-up."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

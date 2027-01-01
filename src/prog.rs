@@ -66,6 +66,9 @@ pub(crate) struct Prog {
     pub num_slots: usize,
     /// Every look-around assertion the program uses.
     pub looks: Look,
+    /// Whether every match must begin at the start of the text (`^`/`\A`
+    /// before anything else), computed once after compiling.
+    pub anchored: bool,
 }
 
 impl Prog {
@@ -93,6 +96,10 @@ impl Prog {
     /// Go's `StartCond`: the assertions that must hold where a match starts,
     /// read off the instructions before the first one that can branch.
     pub fn anchored_start(&self) -> bool {
+        self.anchored
+    }
+
+    fn compute_anchored(&self) -> bool {
         let mut pc = self.start;
         loop {
             match self.inst(pc) {
@@ -140,6 +147,7 @@ pub(crate) fn compile(re: &Regexp, num_groups: usize, dir: Direction, limit: usi
             start_unanchored: 0,
             num_slots: 2 * (num_groups + 1),
             looks: 0,
+            anchored: false,
         },
         reverse: dir == Direction::Reverse,
         limit,
@@ -156,7 +164,54 @@ pub(crate) fn compile(re: &Regexp, num_groups: usize, dir: Direction, limit: usi
         *y = a;
     }
     c.prog.start_unanchored = l;
+    c.prog.anchored = c.prog.compute_anchored();
     Ok(c.prog)
+}
+
+/// Compiles several patterns into one forward program, each ending in its
+/// own `Match`, for a set scan. Returns the program and, per pattern, the pc
+/// of its `Match` (ascending; 0 for a pattern that can never match).
+pub(crate) fn compile_set(res: &[Regexp], limit: usize) -> Result<(Prog, Vec<u32>), Error> {
+    let mut c = Compiler {
+        prog: Prog {
+            insts: vec![Inst::Fail],
+            ranges: Vec::new(),
+            start: 0,
+            start_unanchored: 0,
+            num_slots: 2,
+            looks: 0,
+            anchored: false,
+        },
+        reverse: false,
+        limit,
+    };
+    let mut starts = Vec::with_capacity(res.len());
+    let mut match_pcs = Vec::with_capacity(res.len());
+    for re in res {
+        let f = c.compile(re)?;
+        if f.start == 0 {
+            match_pcs.push(0);
+            continue;
+        }
+        let m = c.push(Inst::Match)?;
+        c.patch(&f.holes, m);
+        starts.push(f.start);
+        match_pcs.push(m);
+    }
+    // start: split(p0, split(p1, ...)), every pattern tried at each position.
+    let mut start = 0;
+    for &s in starts.iter().rev() {
+        start = if start == 0 { s } else { c.push(Inst::Split { x: s, y: start })? };
+    }
+    c.prog.start = start;
+    let l = c.push(Inst::Split { x: start, y: 0 })?;
+    let a = c.push(Inst::Any { next: l })?;
+    if let Some(Inst::Split { y, .. }) = c.prog.insts.get_mut(l as usize) {
+        *y = a;
+    }
+    c.prog.start_unanchored = l;
+    c.prog.anchored = c.prog.compute_anchored();
+    Ok((c.prog, match_pcs))
 }
 
 impl Compiler {

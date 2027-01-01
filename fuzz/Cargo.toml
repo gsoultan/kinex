@@ -1,0 +1,31 @@
+[package]
+name = "kinex-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.kinex]
+path = ".."
+
+[[bin]]
+name = "search"
+path = "fuzz_targets/search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle"
+path = "fuzz_targets/oracle.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the kinex workspace: cargo-fuzz needs nightly and its own lock file.
+[workspace]

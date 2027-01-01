@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 use kinex::{Fuel, Regex};
 
+mod quote;
+use quote::unquote;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, pats, ins, rest @ ..] = args.as_slice() else {
@@ -88,6 +91,45 @@ fn main() {
             vs_regex.len()
         );
     }
+    // The same rules as one set: which rules match each input, in one scan,
+    // against what a WAF does without one: every rule over each input in
+    // turn (`is_match`, each rule with its own warm cache).
+    let texts: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    if let Ok(set) = kinex::RegexSet::new(&texts) {
+        let mut cache = set.create_cache();
+        let mut out = set.empty_matches();
+        let st = time(|| {
+            let mut n = 0usize;
+            for h in &inputs {
+                if set.matches_with(&mut cache, h, &mut Fuel::unlimited(), &mut out).is_ok() {
+                    n += usize::from(out.matched_any());
+                }
+            }
+            n
+        });
+        let rules: Vec<Regex> = texts.iter().filter_map(|t| Regex::new(t).ok()).collect();
+        let mut caches: Vec<_> = rules.iter().map(Regex::create_cache).collect();
+        let each = time(|| {
+            let mut n = 0usize;
+            for h in &inputs {
+                for (re, c) in rules.iter().zip(caches.iter_mut()) {
+                    n += usize::from(re.is_match_with(c, h, &mut Fuel::unlimited()) == Ok(true));
+                }
+            }
+            n
+        });
+        println!(
+            "as one RegexSet ({} rules): {:.1} ms, against {:.1} ms running each rule over each input ({:.1}x)",
+            texts.len(),
+            st / 1e6,
+            each / 1e6,
+            each / st
+        );
+        let go: f64 = rows.iter().filter_map(|r| r.3).sum();
+        if go > 0.0 {
+            println!("RegexSet against Go finding with each rule: {:.1}x", go / st);
+        }
+    }
     let total_kx: f64 = rows.iter().map(|r| r.1).sum();
     let total_go: f64 = rows.iter().filter_map(|r| r.3).sum();
     if total_go > 0.0 {
@@ -129,57 +171,4 @@ fn read_go(path: &str) -> HashMap<Vec<u8>, f64> {
 fn read_quoted(path: &str) -> Vec<Vec<u8>> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     text.lines().filter_map(unquote).collect()
-}
-
-/// Go's `strconv.Unquote` for a double-quoted literal.
-fn unquote(s: &str) -> Option<Vec<u8>> {
-    let b = s.as_bytes().strip_prefix(b"\"")?.strip_suffix(b"\"")?;
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    let hex = |s: &[u8]| u32::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok();
-    while let Some(&c) = b.get(i) {
-        i += 1;
-        if c != b'\\' {
-            out.push(c);
-            continue;
-        }
-        let e = *b.get(i)?;
-        i += 1;
-        let simple = match e {
-            b'a' => Some(7),
-            b'b' => Some(8),
-            b'f' => Some(12),
-            b'n' => Some(10),
-            b'r' => Some(13),
-            b't' => Some(9),
-            b'v' => Some(11),
-            b'\\' | b'"' | b'\'' => Some(e),
-            _ => None,
-        };
-        if let Some(v) = simple {
-            out.push(v);
-            continue;
-        }
-        let width = match e {
-            b'x' => 2,
-            b'u' => 4,
-            b'U' => 8,
-            b'0'..=b'7' => {
-                let v = u32::from_str_radix(std::str::from_utf8(b.get(i - 1..i + 2)?).ok()?, 8).ok()?;
-                out.push(u8::try_from(v).ok()?);
-                i += 2;
-                continue;
-            }
-            _ => return None,
-        };
-        let v = hex(b.get(i..i + width)?)?;
-        i += width;
-        if e == b'x' {
-            out.push(u8::try_from(v).ok()?);
-        } else {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(char::from_u32(v)?.encode_utf8(&mut buf).as_bytes());
-        }
-    }
-    Some(out)
 }
