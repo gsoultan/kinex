@@ -1,4 +1,4 @@
-name: publish
+name: release
 
 # Publishes kinex to crates.io when a version tag is pushed. Tags are
 # pushed by hand; nothing here creates one.
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     # Protect this environment in the repository settings (required
     # reviewer) to add a second approval before anything is published.
-    environment: crates-io
+    environment: release
     permissions:
       contents: read
       # Trusted publishing: crates.io exchanges this OIDC token for a
