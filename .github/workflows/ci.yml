@@ -4,12 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Fuzzing finds more the longer it runs: a long run every night.
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,3 +35,38 @@ jobs:
         run: |
           rustup toolchain install 1.88 --profile minimal
           cargo +1.88 build -p kinex
+
+  # Coverage-guided fuzzing. `search` checks the engines against each other
+  # (DFA, Pike VM, fuel, leftmost-longest, sets); `oracle` checks kinex
+  # against Go's regexp itself. Two minutes each on every push and pull
+  # request, twenty each at night.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/oracle/go.mod
+          cache-dependency-path: tools/oracle/go.sum
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Build the Go oracle
+        run: cd tools/oracle && go build -o "$RUNNER_TEMP/oracle" .
+      - name: Fuzz
+        env:
+          KINEX_ORACLE: ${{ runner.temp }}/oracle
+          SECONDS_EACH: ${{ github.event_name == 'schedule' && 1200 || 120 }}
+        run: |
+          for t in search oracle; do
+            mkdir -p "fuzz/corpus/$t"
+            cargo +nightly fuzz run "$t" "fuzz/corpus/$t" fuzz/seeds -- \
+              -dict=fuzz/regex.dict -max_len=512 -timeout=10 -rss_limit_mb=2048 \
+              -max_total_time="$SECONDS_EACH"
+          done
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
