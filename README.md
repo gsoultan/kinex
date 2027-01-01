@@ -118,6 +118,14 @@ benchmark gate: its base and head timed by one harness on one runner, over
 all 341 gwaf and CRS patterns, failing on a 5% slowdown in the geometric
 mean or 1.5x on any one pattern.
 
+## Releasing
+
+Run `scripts/release.sh X.Y.Z` twice. The first run sets the version in
+`Cargo.toml` on a branch and opens the pull request; after it is merged,
+the second run tags main `vX.Y.Z`, and the release workflow publishes that
+to crates.io. The tag is only ever made on a main that already carries the
+version, and the workflow refuses a tag that does not match the crate.
+
 ## License
 
 MIT. RE2's test data in `tests/data` is BSD-3-Clause; see
