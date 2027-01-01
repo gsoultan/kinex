@@ -91,7 +91,9 @@ fn main() {
             vs_regex.len()
         );
     }
-    // The same rules as one set: which rules match each input, in one scan.
+    // The same rules as one set: which rules match each input, in one scan,
+    // against what a WAF does without one: every rule over each input in
+    // turn (`is_match`, each rule with its own warm cache).
     let texts: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     if let Ok(set) = kinex::RegexSet::new(&texts) {
         let mut cache = set.create_cache();
@@ -105,9 +107,19 @@ fn main() {
             }
             n
         });
-        let each: f64 = rows.iter().map(|r| r.1).sum();
+        let rules: Vec<Regex> = texts.iter().filter_map(|t| Regex::new(t).ok()).collect();
+        let mut caches: Vec<_> = rules.iter().map(Regex::create_cache).collect();
+        let each = time(|| {
+            let mut n = 0usize;
+            for h in &inputs {
+                for (re, c) in rules.iter().zip(caches.iter_mut()) {
+                    n += usize::from(re.is_match_with(c, h, &mut Fuel::unlimited()) == Ok(true));
+                }
+            }
+            n
+        });
         println!(
-            "as one RegexSet ({} rules): {:.1} ms, against {:.1} ms searching rule by rule ({:.1}x)",
+            "as one RegexSet ({} rules): {:.1} ms, against {:.1} ms running each rule over each input ({:.1}x)",
             texts.len(),
             st / 1e6,
             each / 1e6,
@@ -115,7 +127,7 @@ fn main() {
         );
         let go: f64 = rows.iter().filter_map(|r| r.3).sum();
         if go > 0.0 {
-            println!("RegexSet against Go rule by rule: {:.1}x", go / st);
+            println!("RegexSet against Go finding with each rule: {:.1}x", go / st);
         }
     }
     let total_kx: f64 = rows.iter().map(|r| r.1).sum();

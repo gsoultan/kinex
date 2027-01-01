@@ -12,8 +12,12 @@
 //! means something different from the Go engine's is a silent change in what
 //! a firewall blocks.
 //!
-//! - **Linear time.** No backtracking. Every search is a lazy DFA scan, or a
-//!   Pike VM simulation when the DFA cannot be used, both linear in the input.
+//! - **Linear time.** Every search is a lazy DFA scan, or a Pike VM
+//!   simulation when the DFA cannot be used. Groups inside a match come from
+//!   a backtracker that never visits an (instruction, position) pair twice,
+//!   as Go's does, or the Pike VM. All of them are linear in the input.
+//! - **Whole rulesets in one scan.** [`RegexSet`] reports which of many
+//!   patterns match, reading the input once.
 //! - **Bounded work.** Every search can be given [`Fuel`]; it stops with
 //!   [`OutOfFuel`] rather than exceed it.
 //! - **No allocation per search.** Searches reuse a [`Cache`]; once it has
